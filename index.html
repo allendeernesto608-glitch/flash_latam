@@ -1,1 +1,264 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>flash_latam</title>
+<meta name="theme-color" content="#111111">
+<style>
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:12px}
+h1{font-size:22px;margin:4px 0 12px}
+button,input,select,textarea{font-size:16px;padding:10px;border-radius:10px;border:1px solid #444;background:#222;color:#eee;box-sizing:border-box}
+button:active{background:#333}
+.activo{background:#14532d}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.row>*{flex:1;min-width:0}
+label{background:#1c1c1c;padding:9px;border-radius:10px}
+textarea{width:100%;height:110px}
+.canal{display:flex;align-items:center;gap:5px;background:#1c1c1c;margin:6px 0;padding:8px;border-radius:10px}
+.nombre{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pais{color:#999;font-size:13px;overflow:hidden;text-overflow:ellipsis}
+.oculto{opacity:.35}
+.mini{flex:none;padding:7px 8px;font-size:15px}
+#estado{color:#9f9;min-height:22px}
+#reproductor{display:none;background:#000;border-radius:12px;padding:8px;margin:10px 0}
+#viendo{padding:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+video{width:100%;border-radius:8px;background:#000}
+#panelExterna{display:none}
+</style>
+</head>
+<body>
+<h1>⚡ flash_latam</h1>
 
+<div class="row">
+  <button id="tabGenerar" class="activo">Generar pública</button>
+  <button id="tabLimpiar">Limpiar externa</button>
+</div>
+
+<div id="panelPublica">
+  <div class="row">
+    <button id="cargar">Cargar 13 países</button>
+    <button id="sumarPublica">Sumar países a lo cargado</button>
+  </div>
+</div>
+
+<div id="panelExterna">
+  <div class="row">
+    <input id="enlace" type="url" placeholder="Pegar enlace .m3u">
+    <button id="cargarEnlace">Cargar enlace</button>
+  </div>
+  <div class="row">
+    <input id="archivo" type="file" accept=".m3u,.m3u8,.txt">
+  </div>
+  <textarea id="texto" placeholder="O pega aquí el texto de la lista .m3u"></textarea>
+  <div class="row">
+    <button id="cargarTexto">Cargar texto pegado</button>
+  </div>
+  <div class="row">
+    <label><input type="radio" name="modo" value="reemplazar" checked> Reemplazar</label>
+    <label><input type="radio" name="modo" value="sumar"> Sumar a lo cargado (fusionar)</label>
+  </div>
+</div>
+
+<div class="row">
+  <button id="descargar">Descargar .m3u</button>
+</div>
+
+<div class="row">
+  <input id="buscar" type="search" placeholder="Buscar canal">
+  <select id="pais"><option value="">Todos los países</option></select>
+</div>
+
+<div class="row" id="filtros"></div>
+<p id="estado">Genera la pública o limpia una externa</p>
+
+<div id="reproductor">
+  <div id="viendo"></div>
+  <video id="video" controls autoplay playsinline></video>
+  <button onclick="cerrarVideo()" style="width:100%">Cerrar reproductor</button>
+</div>
+
+<div id="lista"></div>
+
+<div class="row">
+  <button id="antes">◀ Antes</button>
+  <button id="pagina">1</button>
+  <button id="despues">Después ▶</button>
+</div>
+
+<script>
+const PAISES={ar:"Argentina",bo:"Bolivia",cl:"Chile",co:"Colombia",cr:"Costa Rica",do:"Rep. Dominicana",ec:"Ecuador",gt:"Guatemala",mx:"México",pa:"Panamá",pe:"Perú",uy:"Uruguay",ve:"Venezuela"};
+const EXCLUIR={
+ "Sin fútbol":/futbol|fútbol|soccer|gol tv|tyc sports|espn|fox sports|tudn|win sports|dsports|directv sports|bein/i,
+ "Sin deportes":/sport|deporte|racing|golf|tenis|nba|nfl|mlb|ufc|boxeo/i,
+ "Sin noticias":/noticia|news|cnn|bbc|euronews|france 24|telesur/i,
+ "Sin infantil":/kids|infantil|cartoon|disney|nick|baby|junior/i,
+ "Sin música":/music|música|musica|mtv|vh1|radio/i,
+ "Sin religioso":/crist|iglesia|catolic|católic|evangel|gospel|enlace|3abn|ewtn/i
+};
+let canales=[],pagina=0,hls,contador=0;
+const $=id=>document.getElementById(id);
+const guardado=JSON.parse(localStorage.getItem("flash_latam2")||"{}");
+guardado.ocultos??={};guardado.borrados??={};guardado.favoritos??={};guardado.orden??=[];
+const guardar=()=>localStorage.setItem("flash_latam2",JSON.stringify(guardado));
+
+for(const[c,n]of Object.entries(PAISES))$("pais").insertAdjacentHTML("beforeend",`<option value="${c}">${n}</option>`);
+for(const n of Object.keys(EXCLUIR))$("filtros").insertAdjacentHTML("beforeend",`<label><input type="checkbox" checked data-filtro="${n}"> ${n}</label>`);
+
+$("tabGenerar").onclick=()=>{
+ $("panelPublica").style.display="block";$("panelExterna").style.display="none";
+ $("tabGenerar").classList.add("activo");$("tabLimpiar").classList.remove("activo");
+};
+$("tabLimpiar").onclick=()=>{
+ $("panelPublica").style.display="none";$("panelExterna").style.display="block";
+ $("tabLimpiar").classList.add("activo");$("tabGenerar").classList.remove("activo");
+};
+const modo=()=>document.querySelector("[name=modo]:checked").value;
+
+function analizar(txt,origen,pais){
+ const salida=[],veces={};
+ let nombre="",grupo="",referrer=false;
+ for(const lineaCruda of txt.split(/\r?\n/)){
+  const linea=lineaCruda.trim();
+  if(linea.startsWith("#EXTINF")){
+    nombre=linea.split(",").pop().trim();
+    grupo=(linea.match(/group-title="([^"]*)"/)||[])[1]||"";
+    referrer=false;
+  }else if(/referrer|user-agent/i.test(linea)){
+    referrer=true;
+  }else if(linea.startsWith("https://")&&linea.includes(".m3u8")&&!referrer&&nombre){
+    veces[linea]=(veces[linea]||0)+1;
+    salida.push({
+      id:origen+"|"+(pais||"")+"|"+linea+"|"+veces[linea]+"|"+(++contador),
+      nombre,grupo,pais:pais||"",origen,url:linea
+    });
+    nombre="";
+  }
+ }
+ return salida;
+}
+function incorporar(nuevos,sumar,etiqueta){
+ canales=sumar?canales.concat(nuevos):nuevos;
+ const pos=new Map(guardado.orden.map((id,i)=>[id,i]));
+ if(!sumar)canales.sort((a,b)=>(pos.get(a.id)??99999)-(pos.get(b.id)??99999));
+ $("estado").textContent=etiqueta+": "+nuevos.length+" señales, total en editor "+canales.length+" (duplicados respetados)";
+ pagina=0;pintar();
+}
+async function cargarPublica(sumar){
+ const nuevos=[];
+ $("estado").textContent="Cargando países…";
+ for(const codigo of Object.keys(PAISES)){
+  try{
+   const txt=await(await fetch(`https://iptv-org.github.io/iptv/countries/${codigo}.m3u`)).text();
+   nuevos.push(...analizar(txt,"Pública",codigo));
+  }catch(e){}
+  $("estado").textContent="Cargando "+PAISES[codigo]+"… "+nuevos.length;
+ }
+ incorporar(nuevos,sumar,sumar?"Países sumados":"Pública generada");
+}
+$("cargar").onclick=()=>cargarPublica(false);
+$("sumarPublica").onclick=()=>cargarPublica(true);
+
+$("cargarEnlace").onclick=async()=>{
+ const u=$("enlace").value.trim();
+ if(!u)return;
+ $("estado").textContent="Cargando enlace…";
+ try{
+  const txt=await(await fetch(u)).text();
+  incorporar(analizar(txt,"Externa",""),modo()==="sumar","Externa por enlace");
+ }catch(e){
+  $("estado").textContent="⚠ Ese enlace bloqueó la lectura en Chrome (CORS). Sube el archivo o pega el texto.";
+ }
+};
+$("archivo").onchange=async e=>{
+ const f=e.target.files[0];
+ if(!f)return;
+ incorporar(analizar(await f.text(),"Externa",""),modo()==="sumar","Externa por archivo");
+};
+$("cargarTexto").onclick=()=>{
+ if(!$("texto").value.trim())return;
+ incorporar(analizar($("texto").value,"Externa",""),modo()==="sumar","Externa por texto");
+};
+
+function visibles(){
+ const q=$("buscar").value.toLowerCase(),p=$("pais").value;
+ const activos=[...document.querySelectorAll("[data-filtro]:checked")].map(x=>EXCLUIR[x.dataset.filtro]);
+ return canales.filter(c=>
+   !guardado.borrados[c.id] &&
+   (!p||c.pais===p) &&
+   c.nombre.toLowerCase().includes(q) &&
+   !activos.some(r=>r.test(c.nombre+" "+c.grupo))
+ ).sort((a,b)=>(guardado.favoritos[b.id]||0)-(guardado.favoritos[a.id]||0));
+}
+function pintar(){
+ const v=visibles(),max=Math.max(0,Math.ceil(v.length/100)-1);
+ pagina=Math.min(pagina,max);
+ $("pagina").textContent=(pagina+1)+" / "+(max+1)+" · "+v.length+" canales";
+ $("lista").innerHTML=v.slice(pagina*100,pagina*100+100).map(c=>`
+  <div class="canal ${guardado.ocultos[c.id]?"oculto":""}">
+    <div class="nombre">${guardado.favoritos[c.id]?"⭐ ":""}${c.nombre}<div class="pais">${c.origen}${c.pais?" · "+PAISES[c.pais]:""}${c.grupo?" · "+c.grupo:""}</div></div>
+    <button class="mini" title="Favorito" onclick="accion('fav','${encodeURIComponent(c.id)}')">⭐</button>
+    <button class="mini" title="Ocultar" onclick="accion('ocultar','${encodeURIComponent(c.id)}')">👁</button>
+    <button class="mini" title="Eliminar" onclick="accion('borrar','${encodeURIComponent(c.id)}')">🗑</button>
+    <button class="mini" title="Reproducir" onclick="reproducir('${encodeURIComponent(c.url)}','${encodeURIComponent(c.nombre)}')">▶</button>
+    <button class="mini" title="Subir" onclick="mover('${encodeURIComponent(c.id)}',-1)">▲</button>
+    <button class="mini" title="Bajar" onclick="mover('${encodeURIComponent(c.id)}',1)">▼</button>
+  </div>`).join("");
+}
+window.accion=(tipo,id)=>{
+ id=decodeURIComponent(id);
+ const mapa={fav:guardado.favoritos,ocultar:guardado.ocultos,borrar:guardado.borrados}[tipo];
+ mapa[id]=!mapa[id]; if(!mapa[id])delete mapa[id];
+ guardar();pintar();
+};
+window.mover=(id,d)=>{
+ id=decodeURIComponent(id);
+ const i=canales.findIndex(c=>c.id===id),j=i+d;
+ if(j<0||j>=canales.length)return;
+ [canales[i],canales[j]]=[canales[j],canales[i]];
+ guardado.orden=canales.map(c=>c.id);guardar();pintar();
+};
+window.cerrarVideo=()=>{
+ const v=$("video");v.pause();v.removeAttribute("src");v.load();
+ if(hls){hls.destroy();hls=null}
+ $("reproductor").style.display="none";
+};
+window.reproducir=async(u,n)=>{
+ u=decodeURIComponent(u);n=decodeURIComponent(n);
+ const v=$("video");
+ $("reproductor").style.display="block";
+ $("viendo").textContent="▶ "+n;
+ $("reproductor").scrollIntoView({behavior:"smooth"});
+ if(hls){hls.destroy();hls=null}
+ if(v.canPlayType("application/vnd.apple.mpegurl")){v.src=u;v.play().catch(()=>{});return}
+ if(!window.Hls){
+   $("viendo").textContent="Cargando reproductor…";
+   await new Promise((ok,mal)=>{
+     const s=document.createElement("script");
+     s.src="https://cdn.jsdelivr.net/npm/hls.js@1";
+     s.onload=ok;s.onerror=mal;document.head.append(s);
+   });
+ }
+ if(Hls.isSupported()){
+   hls=new Hls({maxBufferLength:15});
+   hls.loadSource(u);hls.attachMedia(v);
+   hls.on(Hls.Events.MANIFEST_PARSED,()=>{v.play().catch(()=>{});$("viendo").textContent="▶ "+n});
+   hls.on(Hls.Events.ERROR,(e,d)=>{
+     if(d.fatal)$("viendo").textContent="⚠ No reprodujo en Chrome: "+n+" (puede andar en SS IPTV)";
+   });
+ }
+};
+$("descargar").onclick=()=>{
+ const v=visibles().filter(c=>!guardado.ocultos[c.id]);
+ const m3u="#EXTM3U\n"+v.map(c=>`#EXTINF:-1 group-title="${c.pais?PAISES[c.pais]:c.grupo||c.origen}",${c.nombre}\n${c.url}`).join("\n");
+ const a=document.createElement("a");
+ a.href=URL.createObjectURL(new Blob([m3u],{type:"audio/x-mpegurl"}));
+ a.download="flash_latam.m3u";a.click();URL.revokeObjectURL(a.href);
+ $("estado").textContent="Descargadas "+v.length+" señales, duplicados incluidos, para subir a GitHub";
+};
+$("buscar").oninput=$("pais").onchange=$("filtros").onchange=()=>{pagina=0;pintar()};
+$("antes").onclick=()=>{pagina=Math.max(0,pagina-1);pintar()};
+$("despues").onclick=()=>{pagina++;pintar()};
+</script>
+</body>
+</html>
